@@ -1,0 +1,14 @@
+namespace wzd.win
+
+test "structures are as large as Windows expects" {
+    assert std.mem.size_of<Msg>() == 48
+    assert std.mem.size_of<WndClass>() == 80
+    assert std.mem.size_of<KeyInfo>() == 24
+    assert std.mem.size_of<MouseInfo>() == 32
+    assert std.mem.size_of<KeyInput>() == 40
+    assert std.mem.size_of<NotifyIcon>() == 976
+    assert std.mem.size_of<BitmapInfo>() == 44
+    assert std.mem.size_of<IconInfo>() == 32
+    assert std.mem.size_of<LayerUpdate>() == 128
+    assert std.mem.size_of<wzd.autostart.Variant>() == 24
+}

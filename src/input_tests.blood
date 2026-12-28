@@ -1,0 +1,126 @@
+namespace wzd.input
+
+priv fn win(down: bool) -> Event { Event.Key { vk: VK_LWIN, down } }
+
+priv fn button(which: u32, down: bool) -> Event { Event.Button { which, down } }
+
+test "nothing is touched while Win is up" {
+    let s = State {}
+    let events: Vec<Event> = [
+        Event.Wheel(120), Event.HWheel, Event.Move, button(LEFT, true), button(LEFT, false),
+        button(X2, true), button(X2, false), Event.Key { vk: 0x45, down: true },
+    ]
+    for e in events { assert step(mut s, e) == Decision {} }
+    assert s == State {}
+    assert !needs_mouse(s)
+}
+
+test "a Win tap passes through and is not masked" {
+    let s = State {}
+    assert step(mut s, win(true)) == Decision { signal: Signal.Activate }
+    assert needs_mouse(s)
+    assert step(mut s, win(false)) == Decision { signal: Signal.Release }
+    assert s == State {}
+}
+
+test "key repeat does not activate twice" {
+    let s = State {}
+    let _ = step(mut s, win(true))
+    assert step(mut s, win(true)) == Decision {}
+}
+
+test "a shortcut passes through" {
+    let s = State {}
+    let _ = step(mut s, win(true))
+    assert step(mut s, Event.Key { vk: 0x45, down: true }) == Decision {}
+    assert step(mut s, Event.Key { vk: 0x45, down: false }) == Decision {}
+}
+
+test "with both Win keys down, only the last release ends the hold" {
+    let s = State {}
+    let _ = step(mut s, win(true))
+    assert step(mut s, Event.Key { vk: VK_RWIN, down: true }) == Decision {}
+    assert step(mut s, win(false)) == Decision {}
+    assert step(mut s, Event.Key { vk: VK_RWIN, down: false }).signal == Signal.Release
+}
+
+test "the wheel is kept, and Start is masked once" {
+    let s = State {}
+    let _ = step(mut s, win(true))
+    assert step(mut s, Event.Wheel(-120)) == Decision { swallow: true, signal: Signal.Wheel(-120), mask_start: true }
+    assert step(mut s, Event.Wheel(120)) == Decision { swallow: true, signal: Signal.Wheel(120) }
+    assert step(mut s, Event.HWheel) == Decision { swallow: true }
+    assert step(mut s, Event.Move) == Decision { signal: Signal.Follow }
+}
+
+test "Start is masked again on release, after the key has repeated" {
+    let s = State {}
+    let _ = step(mut s, win(true))
+    let _ = step(mut s, button(LEFT, true))
+    let _ = step(mut s, button(LEFT, false))
+    assert step(mut s, win(true)) == Decision {}
+    assert step(mut s, win(false)) == Decision { signal: Signal.Release, mask_start: true }
+    // The next hold is a plain tap again.
+    let _ = step(mut s, win(true))
+    assert step(mut s, win(false)) == Decision { signal: Signal.Release }
+}
+
+test "a drag draws, and its moves still reach the system" {
+    let s = State {}
+    let _ = step(mut s, win(true))
+    assert step(mut s, Event.Move) == Decision {}
+    assert step(mut s, button(LEFT, true)) == Decision { swallow: true, signal: Signal.InkBegin, mask_start: true }
+    assert step(mut s, Event.Move) == Decision { signal: Signal.InkMove }
+    assert step(mut s, button(LEFT, false)) == Decision { swallow: true, signal: Signal.InkEnd }
+    assert step(mut s, Event.Move) == Decision {}
+}
+
+test "other buttons are kept but don't draw" {
+    for which in [RIGHT, MIDDLE, X1, X2] {
+        let s = State {}
+        let _ = step(mut s, win(true))
+        assert step(mut s, button(which, true)) == Decision { swallow: true, mask_start: true }
+        assert step(mut s, button(which, false)) == Decision { swallow: true }
+        assert s.swallowed == 0
+    }
+}
+
+test "a press made before Win keeps its release" {
+    let s = State {}
+    assert !step(mut s, button(LEFT, true)).swallow
+    let _ = step(mut s, win(true))
+    assert step(mut s, button(LEFT, false)) == Decision {}
+}
+
+test "releasing Win mid-stroke ends it and still keeps the button's release" {
+    let s = State {}
+    let _ = step(mut s, win(true))
+    let _ = step(mut s, button(LEFT, true))
+    assert step(mut s, win(false)).signal == Signal.Release
+    assert needs_mouse(s)
+    assert step(mut s, Event.Move) == Decision {}
+    assert step(mut s, button(LEFT, false)) == Decision { swallow: true }
+    assert s == State {}
+}
+
+test "a new press after a lost release passes through" {
+    let s = State { swallowed: LEFT }
+    assert step(mut s, button(LEFT, true)) == Decision {}
+    assert step(mut s, button(LEFT, false)) == Decision {}
+}
+
+test "a forced release forgets the hold but not swallowed buttons" {
+    let s = State {}
+    let _ = step(mut s, win(true))
+    let _ = step(mut s, button(RIGHT, true))
+    release(mut s)
+    assert s == State { swallowed: RIGHT }
+}
+
+test "coordinates survive packing, also negative ones" {
+    for p in [(0i32, 0i32), (1919, 1079), (-5, 7), (3, -9), (-1, -1)] {
+        let packed = pack(p.0, p.1)
+        assert unpack_x(packed) == p.0
+        assert unpack_y(packed) == p.1
+    }
+}

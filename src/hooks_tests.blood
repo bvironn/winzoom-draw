@@ -1,0 +1,10 @@
+namespace wzd.hooks
+
+test "mouse messages become events" {
+    assert mouse_event(0x200, 0) == Option.Some(wzd.input.Event.Move)
+    assert mouse_event(0x20A, 120) == Option.Some(wzd.input.Event.Wheel(120))
+    assert mouse_event(0x20A, 0xFF88) == Option.Some(wzd.input.Event.Wheel(-120))
+    assert mouse_event(0x20B, 1) == Option.Some(wzd.input.Event.Button { which: wzd.input.X1, down: true })
+    assert mouse_event(0x20C, 2) == Option.Some(wzd.input.Event.Button { which: wzd.input.X2, down: false })
+    assert mouse_event(0x999, 0).is_none()
+}

@@ -1,0 +1,68 @@
+namespace wzd.ink
+
+test "a straight stroke is exactly 3 pixels wide and centred on the pointer" {
+    assert stroke_cover(50, 9, 10, 10, 90, 10) == 255
+    assert stroke_cover(50, 10, 10, 10, 90, 10) == 255
+    assert stroke_cover(50, 11, 10, 10, 90, 10) == 255
+    assert stroke_cover(50, 8, 10, 10, 90, 10) == 0
+    assert stroke_cover(50, 12, 10, 10, 90, 10) == 0
+}
+
+test "a click leaves a dot" {
+    assert stroke_cover(10, 10, 10, 10, 10, 10) == 255
+    assert stroke_cover(11, 10, 10, 10, 10, 10) == 255
+    assert stroke_cover(12, 10, 10, 10, 10, 10) == 0
+}
+
+test "a diagonal stroke's total cover matches its width" {
+    // Across a 45 degree line, each row's cover is the width times the square root of 2.
+    let total: u32 = 0
+    for x in 0..100i32 { total += stroke_cover(x, 50, 0, 0, 100, 100) }
+    let width = total.to_f64() / 255.0
+    assert width > 4.0 && width < 4.5
+}
+
+test "bounds hold every touched pixel and stay on screen" {
+    let r = bounds(20, 30, 25, 28, 100, 100)
+    for y in 0..100i32 {
+        for x in 0..100i32 {
+            if x < r.l || x >= r.r || y < r.t || y >= r.b { assert stroke_cover(x, y, 20, 30, 25, 28) == 0 }
+        }
+    }
+    assert bounds(0, 0, 99, 99, 100, 100) == Rect { l: 0, t: 0, r: 100, b: 100 }
+}
+
+test "row spans hold every touched pixel" {
+    for s in [(5i32, 5i32, 90i32, 40i32), (90, 5, 5, 40), (20, 80, 22, 10), (7, 9, 7, 9), (10, 30, 70, 30)] {
+        for y in 0..100i32 {
+            let span = row_span(y, s.0, s.1, s.2, s.3)
+            for x in 0..100i32 {
+                if x < span.0 || x >= span.1 { assert stroke_cover(x, y, s.0, s.1, s.2, s.3) == 0 }
+            }
+        }
+    }
+    let one = row_span(500, 0, 0, 1000, 1000)
+    assert one.1 - one.0 < 12
+}
+
+test "union ignores empty rectangles" {
+    let a = Rect { l: 1, t: 2, r: 3, b: 4 }
+    assert Rect {}.is_empty()
+    assert a.union(Rect {}) == a
+    assert Rect {}.union(a) == a
+    assert a.union(Rect { l: 0, t: 3, r: 2, b: 9 }) == Rect { l: 0, t: 2, r: 3, b: 9 }
+}
+
+test "ink is premultiplied and never fades" {
+    assert blend(0, 255) == 0xFFFF3B30
+    assert blend(0, 128) == 0x80801E18
+    assert blend(0xFFFF3B30, 128) == 0xFFFF3B30
+    assert blend(0x80801E18, 255) == 0xFFFF3B30
+    assert blend(0, 0) == 0
+}
+
+test "the icon is red when enabled, grey when not, and clear in the corner" {
+    assert icon_pixel(11, 11, 32, true) == 0xFFFF3B30
+    assert icon_pixel(11, 11, 32, false) == 0xFFA0A0A0
+    assert icon_pixel(31, 0, 32, true) == 0
+}

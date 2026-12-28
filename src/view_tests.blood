@@ -1,0 +1,66 @@
+namespace wzd.view
+
+priv fn near(a: f64, b: f64, tolerance: f64) -> bool { std.f64.abs(a - b) <= tolerance }
+
+/// Where a desktop coordinate appears on screen.
+priv fn on_screen(p: i32, offset: f64, zoom: f64) -> f64 { (p.to_f64() - offset) * zoom }
+
+test "one notch is 1.2x" {
+    let v = wheel(View.new(1920, 1080), 500, 300, 120)
+    assert near(v.zoom, 1.2, 0.000001)
+    assert near(wheel(v, 500, 300, 120).zoom, 1.44, 0.000001)
+    assert near(wheel(View.new(1920, 1080), 500, 300, 60).zoom, 1.0954451, 0.000001)
+}
+
+test "zoom stays between 1x and 4x" {
+    let v = View.new(1920, 1080)
+    assert wheel(v, 9, 9, -120).zoom == 1.0
+    for _i in 0..20u64 { v = wheel(v, 960, 540, 120) }
+    assert v.zoom == 4.0
+    for _i in 0..20u64 { v = wheel(v, 960, 540, -120) }
+    assert transform(v) == Transform { zoom: 1.0, x: 0, y: 0 }
+}
+
+test "zooming in and out again ends at exactly 1x" {
+    let v = View.new(1920, 1080)
+    for _i in 0..5u64 { v = wheel(v, 1234, 77, 120) }
+    for _i in 0..5u64 { v = wheel(v, 40, 1000, -120) }
+    assert transform(v) == Transform { zoom: 1.0, x: 0, y: 0 }
+}
+
+test "the point under the pointer stays put, wherever the pointer went between notches" {
+    let v = View.new(1920, 1080)
+    for p in [(500i32, 300i32), (900, 500), (700, 420), (820, 390)] {
+        v = follow(v, p.0, p.1)
+        let sx = on_screen(p.0, v.x, v.zoom)
+        let sy = on_screen(p.1, v.y, v.zoom)
+        v = wheel(v, p.0, p.1, 120)
+        assert near(on_screen(p.0, v.x, v.zoom), sx, 0.0001)
+        assert near(on_screen(p.1, v.y, v.zoom), sy, 0.0001)
+    }
+}
+
+test "the view never leaves the desktop" {
+    for p in [(0i32, 0i32), (1919, 0), (0, 1079), (1919, 1079), (960, 540)] {
+        let v = View.new(1920, 1080)
+        for _i in 0..9u64 {
+            v = wheel(v, p.0, p.1, 120)
+            let t = transform(v)
+            assert t.x >= 0 && t.y >= 0
+            assert t.x.to_f64() + 1920.0 / v.zoom <= 1920.0001
+            assert t.y.to_f64() + 1080.0 / v.zoom <= 1080.0001
+        }
+    }
+}
+
+test "the view follows only when the pointer reaches its edge" {
+    let v = View { zoom: 4.0, x: 100.0, y: 100.0, w: 1920.0, h: 1080.0 }
+    let same = follow(v, 300, 200)
+    assert same.x == 100.0 && same.y == 100.0
+    let right = follow(v, 700, 200)
+    assert right.x == 221.0 && right.y == 100.0
+    let up = follow(v, 300, 50)
+    assert up.x == 100.0 && up.y == 50.0
+    let corner = follow(v, 1919, 1079)
+    assert corner.x == 1440.0 && corner.y == 810.0
+}

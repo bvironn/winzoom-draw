@@ -1,0 +1,141 @@
+/// Anti-aliased strokes, one pixel at a time. Pure: no Win32 calls.
+namespace wzd.ink
+
+pub const RED: u32 = 0xFF3B30
+pub const WIDTH: f64 = 3.0
+
+/// A pixel rectangle; `r` and `b` are just past its end.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    l: i32 = 0
+    t: i32 = 0
+    r: i32 = 0
+    b: i32 = 0
+}
+
+pub fn Rect.is_empty(a: Rect) -> bool { a.r <= a.l || a.b <= a.t }
+
+pub fn Rect.union(a: Rect, b: Rect) -> Rect {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    Rect {
+        l: std.num.min(a.l, b.l),
+        t: std.num.min(a.t, b.t),
+        r: std.num.max(a.r, b.r),
+        b: std.num.max(a.b, b.b),
+    }
+}
+
+/// The pixels a segment between two pointer positions can touch, cut to the screen.
+pub fn bounds(x0: i32, y0: i32, x1: i32, y1: i32, w: i32, h: i32) -> Rect {
+    let pad: i32 = 2
+    Rect {
+        l: std.num.clamp(std.num.min(x0, x1) - pad, 0, w),
+        t: std.num.clamp(std.num.min(y0, y1) - pad, 0, h),
+        r: std.num.clamp(std.num.max(x0, x1) + pad + 1, 0, w),
+        b: std.num.clamp(std.num.max(y0, y1) + pad + 1, 0, h),
+    }
+}
+
+/// The columns `[from, to)` a segment can touch in row `y`, so long strokes skip empty pixels.
+pub fn row_span(y: i32, x0: i32, y0: i32, x1: i32, y1: i32) -> (i32, i32) {
+    let pad: i32 = 2
+    let a = x0.to_f64()
+    let b = x1.to_f64()
+    if y0 != y1 {
+        // Cut the segment to the rows within reach of this one.
+        let dy = (y1 - y0).to_f64()
+        let t0 = std.num.clamp((y - pad - y0).to_f64() / dy, 0.0, 1.0)
+        let t1 = std.num.clamp((y + pad - y0).to_f64() / dy, 0.0, 1.0)
+        let dx = b - a
+        b = a + t1 * dx
+        a = a + t0 * dx
+    }
+    let lo = std.f64.floor(std.num.min(a, b)).to_i32() - pad
+    let hi = std.f64.floor(std.num.max(a, b)).to_i32() + pad + 2
+    (lo, hi)
+}
+
+/// How far a point is from a segment.
+pub fn distance(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> f64 {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len2 = dx * dx + dy * dy
+    let t: f64 = 0.0
+    if len2 > 0.0 {
+        t = ((px - x0) * dx + (py - y0) * dy) / len2
+        if t < 0.0 { t = 0.0 }
+        if t > 1.0 { t = 1.0 }
+    }
+    let ex = px - (x0 + t * dx)
+    let ey = py - (y0 + t * dy)
+    std.f64.sqrt(ex * ex + ey * ey)
+}
+
+/// How much of a pixel lies within `radius`, from 0 to 255, given its centre's distance.
+pub fn cover(dist: f64, radius: f64) -> u32 {
+    let c = radius + 0.5 - dist
+    if c <= 0.0 { return 0 }
+    if c >= 1.0 { return 255 }
+    std.f64.round(c * 255.0).to_u32()
+}
+
+/// How much of pixel `(x, y)` a stroke segment covers. A pointer position means that pixel's centre.
+pub fn stroke_cover(x: i32, y: i32, x0: i32, y0: i32, x1: i32, y1: i32) -> u32 {
+    cover(
+        distance(x.to_f64(), y.to_f64(), x0.to_f64(), y0.to_f64(), x1.to_f64(), y1.to_f64()),
+        WIDTH / 2.0,
+    )
+}
+
+/// `rgb` at the given opacity as premultiplied BGRA, which layered windows and icons need.
+pub fn premultiply(rgb: u32, alpha: u32) -> u32 {
+    (alpha << 24)
+        | (scale((rgb >> 16) & 255, alpha) << 16)
+        | (scale((rgb >> 8) & 255, alpha) << 8)
+        | scale(rgb & 255, alpha)
+}
+
+priv fn scale(channel: u32, alpha: u32) -> u32 { (channel * alpha + 127) / 255 }
+
+/// Adds ink to a pixel. The stronger cover wins, so joints and overlaps don't get darker edges.
+pub fn blend(old: u32, alpha: u32) -> u32 {
+    if alpha <= (old >> 24) { old } else { premultiply(RED, alpha) }
+}
+
+/// The tray icon at pixel `(x, y)` of `size`: a lens with a red stroke, all grey when disabled.
+pub fn icon_pixel(x: i32, y: i32, size: i32, enabled: bool) -> u32 {
+    let k = size.to_f64() / 32.0
+    let px = (x.to_f64() + 0.5) / k
+    let py = (y.to_f64() + 0.5) / k
+    let from_lens = distance(px, py, 13.5, 13.5, 13.5, 13.5)
+    let lens = cover((from_lens - 11.0) * k, 0.0)
+    let rim = cover(std.f64.abs(from_lens - 11.0) * k, 1.5 * k)
+    let handle = cover(distance(px, py, 22.0, 22.0, 28.5, 28.5) * k, 2.5 * k)
+    let ink = std.num.max(
+        cover(distance(px, py, 7.5, 16.5, 11.5, 11.0) * k, 1.7 * k),
+        std.num.max(
+            cover(distance(px, py, 11.5, 11.0, 15.0, 16.0) * k, 1.7 * k),
+            cover(distance(px, py, 15.0, 16.0, 19.5, 10.0) * k, 1.7 * k),
+        ),
+    )
+    let frame: u32 = if enabled { 0x3D8BFD } else { 0x808080 }
+    let mark: u32 = if enabled { RED } else { 0xA0A0A0 }
+    let out = premultiply(0xFFFFFF, lens)
+    out = over(out, frame, std.num.max(rim, handle))
+    over(out, mark, ink)
+}
+
+/// Paints `rgb` at the given opacity over a premultiplied pixel.
+priv fn over(below: u32, rgb: u32, alpha: u32) -> u32 {
+    let top = premultiply(rgb, alpha)
+    let rest = 255 - alpha
+    let out: u32 = 0
+    for i in 0..4u32 {
+        let sh = i * 8
+        let c = ((top >> sh) & 255) + scale((below >> sh) & 255, rest)
+        out = out | (std.num.min(c, 255) << sh)
+    }
+    out
+}

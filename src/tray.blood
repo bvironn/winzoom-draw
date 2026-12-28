@@ -1,0 +1,59 @@
+/// The notification area icon and its menu.
+namespace wzd.tray
+
+/// What the icon sends to the main window; `lparam` is the mouse message.
+pub const CALLBACK: u32 = 0x8030
+
+pub const CMD_ENABLED: u32 = 1
+pub const CMD_AUTOSTART: u32 = 2
+pub const CMD_EXIT: u32 = 3
+
+/// Adds the icon, or updates it if it is there. False if the taskbar isn't ready.
+pub fn show(hwnd: u64, icon: u64, enabled: bool) -> bool needs { wzd.win.Api } {
+    // MESSAGE, ICON, TIP
+    let data = wzd.win.NotifyIcon { hwnd, flags: 7, callback: CALLBACK, icon }
+    let tip = wzd.win.wide(if enabled { "WinZoomDraw" } else { "WinZoomDraw (disabled)" })
+    for i in 0..tip.len() { data.tip[i] = tip[i] }
+    // NIM_MODIFY, then NIM_ADD
+    wzd.win.Api.Shell_NotifyIconW(1, data) != 0 || wzd.win.Api.Shell_NotifyIconW(0, data) != 0
+}
+
+pub fn remove(hwnd: u64) needs { wzd.win.Api } {
+    let _ = wzd.win.Api.Shell_NotifyIconW(2, wzd.win.NotifyIcon { hwnd })
+}
+
+/// The icon as drawn by `wzd.ink.icon_pixel`, at the size the taskbar uses.
+pub fn make_icon(enabled: bool) -> u64 needs { std.Unsafe, wzd.win.Api } {
+    let size = wzd.win.Api.GetSystemMetrics(49)
+    let bits: u64 = 0
+    let color = wzd.win.Api.CreateDIBSection(0, wzd.win.BitmapInfo { width: size, height: -size }, 0, mut bits, 0, 0)
+    for y in 0..size {
+        for x in 0..size {
+            let at = bits + (y * size + x).to_u64() * 4
+            std.ffi.MutPtr.from_raw<u32>(at).write(wzd.ink.icon_pixel(x, y, size, enabled))
+        }
+    }
+    let mask = wzd.win.Api.CreateBitmap(size, size, 1, 1, 0)
+    let icon = wzd.win.Api.CreateIconIndirect(wzd.win.IconInfo { mask, color })
+    let _ = wzd.win.Api.DeleteObject(mask)
+    let _ = wzd.win.Api.DeleteObject(color)
+    icon
+}
+
+/// Shows the menu at the pointer. The choice arrives as `WM_COMMAND`.
+pub fn menu(hwnd: u64, enabled: bool, autostart: bool) needs { wzd.win.Api } {
+    let m = wzd.win.Api.CreatePopupMenu()
+    let _ = wzd.win.Api.AppendMenuW(m, checked(enabled), CMD_ENABLED.to_u64(), wzd.win.wide("Enabled"))
+    let _ = wzd.win.Api.AppendMenuW(m, checked(autostart), CMD_AUTOSTART.to_u64(), wzd.win.wide("Start with Windows"))
+    let _ = wzd.win.Api.AppendMenuW(m, 0x800, 0, wzd.win.wide(""))
+    let _ = wzd.win.Api.AppendMenuW(m, 0, CMD_EXIT.to_u64(), wzd.win.wide("Exit"))
+    let at = wzd.win.Point {}
+    let _ = wzd.win.Api.GetCursorPos(mut at)
+    // Without these two calls around it, the menu would not close on a click elsewhere.
+    let _ = wzd.win.Api.SetForegroundWindow(hwnd)
+    let _ = wzd.win.Api.TrackPopupMenu(m, 0, at.x, at.y, 0, hwnd, 0)
+    let _ = wzd.win.Api.PostMessageW(hwnd, 0, 0, 0)
+    let _ = wzd.win.Api.DestroyMenu(m)
+}
+
+priv fn checked(on: bool) -> u32 { if on { 8 } else { 0 } }

@@ -1,0 +1,30 @@
+/* dot-style tokens and the shared type settings of the Cuentahilos layouts. */
+@font-face { font-family: "Unbounded"; font-weight: 200 900; src: url(../fonts/unbounded.woff2) format("woff2"); }
+@font-face { font-family: "Schibsted Grotesk"; font-weight: 400 900; src: url(../fonts/schibsted.woff2) format("woff2"); }
+
+:root {
+  --ground: #0c0b0b;
+  --text: #eeeae4;
+  --voice: #c5c2eb;
+  --quiet: #a39d96;
+}
+[data-theme="light"] {
+  --ground: #eeeae4;
+  --text: #0c0b0b;
+  --voice: #12078f;
+  --quiet: #5b5650;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { position: relative; overflow: hidden; background: var(--ground); color: var(--text); font: 400 17px/1.4 "Schibsted Grotesk", sans-serif; }
+.display { font-family: "Unbounded", sans-serif; font-weight: 800; letter-spacing: -0.045em; line-height: 1.04; }
+.label { color: var(--voice); font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; }
+.symbol { display: block; fill: var(--voice); }
+.art { position: absolute; image-rendering: pixelated; }
+[data-theme="dark"] .on-light, [data-theme="light"] .on-dark { display: none; }
+
+/* The ruled gesture list: what you do, a rule, what you get. */
+.gestures { list-style: none; }
+.gestures li { display: flex; align-items: baseline; gap: 12px; border-top: 1px solid var(--quiet); }
+.gestures b { font-weight: 600; }
+.gestures span { margin-left: auto; color: var(--quiet); }

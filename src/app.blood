@@ -1,0 +1,288 @@
+/// The main window: turns the hook thread's signals into zoom and ink, and runs the tray icon.
+namespace wzd.app
+
+pub const CLASS: str = "WinZoomDraw"
+
+/// Asks the window to set up autostart, once everything else runs.
+pub const PREPARE: u32 = 0x8031
+
+/// Asks the window to start clean: 1x, no ink, fresh hooks, the right size.
+priv const RESYNC: u32 = 0x8032
+
+/// While Win is held: checks that it really still is.
+priv const TIMER_WATCH: u64 = 1
+priv const WATCH_MS: u32 = 50
+/// Until the taskbar takes the icon.
+priv const TIMER_TRAY: u64 = 2
+priv const TRAY_MS: u32 = 1000
+
+/// The longest a frame waits for more input to merge into it.
+priv const FRAME_MS: u64 = 4
+
+@repr(C)
+@derive(Copy)
+pub struct App {
+    hwnd: u64
+    hooks: u64
+    layer: wzd.layer.Layer
+    view: wzd.view.View
+    /// The transform on screen is not `view`'s.
+    moved: bool
+    /// Win is held.
+    active: bool
+    enabled: bool
+    drawing: bool
+    x: i32
+    y: i32
+    flushed_at: u64
+    icon_on: u64
+    icon_off: u64
+    /// What Explorer sends when it has (re)started.
+    taskbar_created: u32
+}
+
+priv fn state(hwnd: u64) -> std.ffi.MutPtr<App> needs { std.Unsafe, wzd.win.Api } {
+    std.ffi.MutPtr.from_raw<App>(wzd.win.Api.GetWindowLongPtrW(hwnd, -21))
+}
+
+/// Makes the main window and everything the UI thread owns.
+pub fn create(enabled: bool) -> u64 needs { std.Unsafe, wzd.win.Api, wzd.win.Callbacks } {
+    let w = wzd.win.Api.GetSystemMetrics(0)
+    let h = wzd.win.Api.GetSystemMetrics(1)
+    // Not message-only: it must get broadcasts such as TaskbarCreated.
+    let hwnd = wzd.win.create_window(CLASS, std.ffi.CFn.raw(wzd.win.Callbacks.window_proc()), 0, 0x80, 0)
+    if hwnd == 0 { return 0 }
+    let taskbar_created = wzd.win.Api.RegisterWindowMessageW(wzd.win.wide("TaskbarCreated"))
+    let memory = wzd.win.alloc(std.mem.size_of<App>())
+    std.ffi.MutPtr.from_raw<App>(memory).write(App {
+        hwnd,
+        hooks: 0,
+        layer: wzd.layer.create(w, h),
+        view: wzd.view.View.new(w, h),
+        moved: false,
+        active: false,
+        enabled,
+        drawing: false,
+        x: 0,
+        y: 0,
+        flushed_at: 0,
+        icon_on: wzd.tray.make_icon(true),
+        icon_off: wzd.tray.make_icon(false),
+        taskbar_created,
+    })
+    let _ = wzd.win.Api.SetWindowLongPtrW(hwnd, -21, memory)
+    // Explorer runs without administrator rights; let these two messages through all the same.
+    let _ = wzd.win.Api.ChangeWindowMessageFilterEx(hwnd, taskbar_created, 1, 0)
+    let _ = wzd.win.Api.ChangeWindowMessageFilterEx(hwnd, wzd.tray.CALLBACK, 1, 0)
+    let _ = wzd.win.Api.WTSRegisterSessionNotification(hwnd, 0)
+    refresh_tray(state(hwnd))
+    hwnd
+}
+
+@c_fn("wzd_window_proc")
+pub fn window_proc(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 {
+    provide { std.Unsafe } {
+        provide { wzd.win.Api, wzd.autostart.Com } { handle(hwnd, message, wparam, lparam) }
+    }
+}
+
+priv fn handle(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { std.Unsafe, wzd.win.Api, wzd.autostart.Com } {
+    let p = state(hwnd)
+    // Messages sent while the window is being made.
+    if p.is_null() { return wzd.win.Api.DefWindowProcW(hwnd, message, wparam, lparam) }
+    if message >= wzd.hooks.FIRST && message <= wzd.hooks.LAST {
+        signal(p, message, wparam, lparam)
+        return 0
+    }
+    if message == p.read().taskbar_created {
+        refresh_tray(p)
+        return 0
+    }
+    match message {
+        wzd.hooks.READY => {
+            let a = p.read()
+            a.hooks = wparam
+            p.write(a)
+            tell_hooks(p, wzd.hooks.ENABLE, enabled_word(a.enabled))
+            0
+        }
+        wzd.tray.CALLBACK => {
+            tray_event(p, lparam.to_u32())
+            0
+        }
+        wzd.app.PREPARE => {
+            wzd.autostart.prepare()
+            0
+        }
+        wzd.win.WM_COMMAND => {
+            command(p, wparam.to_u32() & 0xFFFF)
+            0
+        }
+        wzd.win.WM_TIMER => {
+            if wparam == TIMER_TRAY { refresh_tray(p) }
+            if wparam == TIMER_WATCH && !wzd.win.win_is_down() { reset(p) }
+            0
+        }
+        wzd.win.WM_DISPLAYCHANGE | wzd.win.WM_WTSSESSION_CHANGE | wzd.win.WM_POWERBROADCAST | wzd.win.WM_ENDSESSION => {
+            // These can arrive in the middle of handling another message, so the state must wait.
+            let _ = wzd.win.Api.MagSetFullscreenTransform(1.0, 0, 0)
+            let _ = wzd.win.Api.PostMessageW(hwnd, RESYNC, 0, 0)
+            1
+        }
+        RESYNC => {
+            resync(p)
+            0
+        }
+        wzd.win.WM_CLOSE => {
+            let _ = wzd.win.Api.DestroyWindow(hwnd)
+            0
+        }
+        wzd.win.WM_DESTROY => {
+            reset(p)
+            tell_hooks(p, wzd.hooks.STOP, 0)
+            wzd.tray.remove(hwnd)
+            wzd.win.Api.PostQuitMessage(0)
+            0
+        }
+        _ => wzd.win.Api.DefWindowProcW(hwnd, message, wparam, lparam),
+    }
+}
+
+priv fn enabled_word(on: bool) -> u64 { if on { 1 } else { 0 } }
+
+priv fn tell_hooks(p: std.ffi.MutPtr<App>, message: u32, wparam: u64) needs { std.Unsafe, wzd.win.Api } {
+    let hooks = p.read().hooks
+    if hooks != 0 { let _ = wzd.win.Api.PostMessageW(hooks, message, wparam, 0) }
+}
+
+priv fn signal(p: std.ffi.MutPtr<App>, message: u32, wparam: u64, lparam: i64) needs { std.Unsafe, wzd.win.Api } {
+    if message == wzd.hooks.ACTIVATE {
+        activate(p)
+        return
+    }
+    if message == wzd.hooks.RELEASE {
+        release(p)
+        return
+    }
+    let a = p.read()
+    // Left over from before a reset.
+    if !a.active { return }
+    let x = std.num.clamp(wzd.input.unpack_x(lparam), 0, a.layer.w - 1)
+    let y = std.num.clamp(wzd.input.unpack_y(lparam), 0, a.layer.h - 1)
+    let v = wzd.view.follow(a.view, x, y)
+    if message == wzd.hooks.WHEEL { v = wzd.view.wheel(v, x, y, wparam.to_u32().to_i32()) }
+    if v.zoom != a.view.zoom || v.x != a.view.x || v.y != a.view.y {
+        a.view = v
+        a.moved = true
+    }
+    if message == wzd.hooks.INK_BEGIN {
+        a.drawing = true
+        wzd.layer.stroke(mut a.layer, x, y, x, y)
+    } else if a.drawing && (x != a.x || y != a.y) {
+        // Whatever moved the pointer mid-stroke, the stroke goes along.
+        wzd.layer.stroke(mut a.layer, a.x, a.y, x, y)
+    }
+    if message == wzd.hooks.INK_END { a.drawing = false }
+    a.x = x
+    a.y = y
+    // One frame covers all the input that is already waiting.
+    let now = std.perf.now_ns() / 1000000
+    let next = wzd.win.Msg {}
+    let waiting = wzd.win.Api.PeekMessageW(mut next, a.hwnd, wzd.hooks.FIRST, wzd.hooks.LAST, 0) != 0
+    if !waiting || now - a.flushed_at >= FRAME_MS {
+        if a.moved {
+            let t = wzd.view.transform(a.view)
+            let _ = wzd.win.Api.MagSetFullscreenTransform(t.zoom, t.x, t.y)
+            a.moved = false
+        }
+        wzd.layer.flush(mut a.layer)
+        a.flushed_at = now
+    }
+    p.write(a)
+}
+
+priv fn activate(p: std.ffi.MutPtr<App>) needs { std.Unsafe, wzd.win.Api } {
+    let a = p.read()
+    if a.active || !a.enabled { return }
+    a.active = true
+    p.write(a)
+    let _ = wzd.win.Api.EndMenu()
+    wzd.layer.show(a.layer)
+    let _ = wzd.win.Api.SetTimer(a.hwnd, TIMER_WATCH, WATCH_MS, 0)
+}
+
+/// Back to 1x, layer hidden, ink gone.
+priv fn release(p: std.ffi.MutPtr<App>) needs { std.Unsafe, wzd.win.Api } {
+    let a = p.read()
+    // Unconditional: the screen must be at 1x after this, whatever happened before.
+    let _ = wzd.win.Api.MagSetFullscreenTransform(1.0, 0, 0)
+    wzd.layer.hide(a.layer)
+    let _ = wzd.win.Api.KillTimer(a.hwnd, TIMER_WATCH)
+    wzd.layer.erase(mut a.layer)
+    a.view = wzd.view.View.new(a.layer.w, a.layer.h)
+    a.moved = false
+    a.active = false
+    a.drawing = false
+    p.write(a)
+}
+
+/// `release` for when no key-up told us to; the hook thread must forget the hold as well.
+priv fn reset(p: std.ffi.MutPtr<App>) needs { std.Unsafe, wzd.win.Api } {
+    release(p)
+    tell_hooks(p, wzd.hooks.FORGET, 0)
+}
+
+/// Locked, unlocked, asleep, awake, or another resolution.
+priv fn resync(p: std.ffi.MutPtr<App>) needs { std.Unsafe, wzd.win.Api } {
+    reset(p)
+    let a = p.read()
+    let w = wzd.win.Api.GetSystemMetrics(0)
+    let h = wzd.win.Api.GetSystemMetrics(1)
+    if w > 0 && h > 0 && (w != a.layer.w || h != a.layer.h) {
+        wzd.layer.resize(mut a.layer, w, h)
+        a.view = wzd.view.View.new(w, h)
+        p.write(a)
+    }
+    tell_hooks(p, wzd.hooks.ENABLE, enabled_word(a.enabled))
+}
+
+priv fn refresh_tray(p: std.ffi.MutPtr<App>) needs { std.Unsafe, wzd.win.Api } {
+    let a = p.read()
+    let icon = if a.enabled { a.icon_on } else { a.icon_off }
+    if wzd.tray.show(a.hwnd, icon, a.enabled) {
+        let _ = wzd.win.Api.KillTimer(a.hwnd, TIMER_TRAY)
+    } else {
+        let _ = wzd.win.Api.SetTimer(a.hwnd, TIMER_TRAY, TRAY_MS, 0)
+    }
+}
+
+priv fn tray_event(p: std.ffi.MutPtr<App>, mouse: u32) needs { std.Unsafe, wzd.win.Api, wzd.autostart.Com } {
+    // WM_LBUTTONDBLCLK
+    if mouse == 0x203 { command(p, wzd.tray.CMD_ENABLED) }
+    // WM_RBUTTONUP
+    if mouse == 0x205 {
+        let a = p.read()
+        wzd.tray.menu(a.hwnd, a.enabled, autostart_is_on())
+    }
+}
+
+priv fn autostart_is_on() -> bool needs { std.Unsafe, wzd.win.Api, wzd.autostart.Com } {
+    wzd.autostart.find() is .Some(.Current)
+}
+
+priv fn command(p: std.ffi.MutPtr<App>, id: u32) needs { std.Unsafe, wzd.win.Api, wzd.autostart.Com } {
+    let hwnd = p.read().hwnd
+    if id == wzd.tray.CMD_ENABLED {
+        let a = p.read()
+        a.enabled = !a.enabled
+        p.write(a)
+        reset(p)
+        tell_hooks(p, wzd.hooks.ENABLE, enabled_word(a.enabled))
+        refresh_tray(p)
+    }
+    if id == wzd.tray.CMD_AUTOSTART && !wzd.autostart.set(!autostart_is_on()) {
+        let text = wzd.win.wide("Windows Task Scheduler refused the change.")
+        let _ = wzd.win.Api.MessageBoxW(hwnd, text, wzd.win.wide("WinZoomDraw"), 0x30)
+    }
+    if id == wzd.tray.CMD_EXIT { let _ = wzd.win.Api.PostMessageW(hwnd, wzd.win.WM_CLOSE, 0, 0) }
+}

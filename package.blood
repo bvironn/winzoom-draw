@@ -1,0 +1,88 @@
+/// WinZoomDraw: hold Win to zoom the screen and draw on it.
+Package {
+    name: "wzd"
+    version: "1.0.0"
+    src: "src"
+    entry: "wzd.main"
+    caps: [.Env]
+    windows: Windows { product: "WinZoomDraw", description: "WinZoomDraw" }
+    ffi: Ffi {
+        symbols: [
+            "wzd_*",
+            "@indirect",
+            "AppendMenuW",
+            "CallNextHookEx",
+            "ChangeWindowMessageFilterEx",
+            "CoCreateInstance",
+            "CoInitializeEx",
+            "CreateBitmap",
+            "CreateCompatibleDC",
+            "CreateDIBSection",
+            "CreateIconIndirect",
+            "CreateMutexW",
+            "CreatePopupMenu",
+            "CreateThread",
+            "CreateWindowExW",
+            "DefWindowProcW",
+            "DeleteObject",
+            "DestroyMenu",
+            "DestroyWindow",
+            "DispatchMessageW",
+            "EndMenu",
+            "FindWindowExW",
+            "GdiFlush",
+            "GetAsyncKeyState",
+            "GetCursorPos",
+            "GetLastError",
+            "GetCurrentThreadId",
+            "GetWindowThreadProcessId",
+            "GetMessageW",
+            "GetModuleFileNameW",
+            "GetModuleHandleW",
+            "GetSystemMetrics",
+            "GetUserNameExW",
+            "GetWindowLongPtrW",
+            "GlobalAlloc",
+            "KillTimer",
+            "LoadCursorW",
+            "MagInitialize",
+            "MagSetFullscreenTransform",
+            "MagUninitialize",
+            "MessageBoxW",
+            "PeekMessageW",
+            "PostMessageW",
+            "PostQuitMessage",
+            "RegGetValueW",
+            "RegisterClassExW",
+            "RegisterWindowMessageW",
+            "RegSetKeyValueW",
+            "SelectObject",
+            "SendInput",
+            "SetForegroundWindow",
+            "SetPropW",
+            "SetThreadPriority",
+            "SetTimer",
+            "SetWindowLongPtrW",
+            "SetWindowPos",
+            "SetWindowsHookExW",
+            "Shell_NotifyIconW",
+            "ShowWindow",
+            "SysAllocString",
+            "SysFreeString",
+            "SysStringLen",
+            "TrackPopupMenu",
+            "TranslateMessage",
+            "UnhookWindowsHookEx",
+            "UpdateLayeredWindowIndirect",
+            "WaitForSingleObject",
+            "WTSRegisterSessionNotification",
+        ]
+        windows: Link {
+            libs: [
+                "user32", "gdi32", "shell32", "wtsapi32", "magnification", "advapi32", "secur32",
+                "ole32", "oleaut32",
+            ]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WinZoomDraw hero</title>
+<link rel="stylesheet" href="theme.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get("theme") || "dark"</script>
+<style>
+  body { width: 800px; height: 440px; }
+  .art { right: 0; top: 0; width: 460px; height: 440px; }
+  .copy { position: absolute; left: 32px; top: 32px; bottom: 32px; width: 318px; display: flex; flex-direction: column; }
+  .brand { display: flex; align-items: center; gap: 12px; font-size: 14px; }
+  .symbol { width: 28px; height: 28px; }
+  h1 { margin-top: 44px; font-size: 44px; white-space: nowrap; }
+  .gestures { margin-top: auto; font-size: 16px; }
+  .gestures li { padding: 8px 0; }
+</style>
+<body>
+  <img class="art on-dark" src="../art/loupe-dark.png" alt="">
+  <img class="art on-light" src="../art/loupe-light.png" alt="">
+  <div class="copy">
+    <p class="brand label"><svg class="symbol" viewBox="0 0 16 16"><use href="#z"/></svg>WinZoomDraw</p>
+    <h1 class="display">Zoom in.<br>Draw on it.<br>Let go.</h1>
+    <ul class="gestures">
+      <li><b>Win + wheel</b><span>1x to 4x</span></li>
+      <li><b>Win + drag</b><span>ink on screen</span></li>
+      <li><b>Release Win</b><span>all gone</span></li>
+    </ul>
+  </div>
+  <svg width="0" height="0"><path id="z" d="SYMBOL"/></svg>
+</body>

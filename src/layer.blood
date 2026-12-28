@@ -1,0 +1,122 @@
+/// The transparent window that carries the ink and the cross pointer.
+namespace wzd.layer
+
+pub const CLASS: str = "WinZoomDraw.Layer"
+
+/// Black at 1/255 opacity: invisible, but enough for the window to own the pointer's shape.
+priv const CLEAR: u32 = 0x01000000
+
+@repr(C)
+@derive(Copy)
+pub struct Layer {
+    hwnd: u64
+    dc: u64
+    bitmap: u64
+    bits: u64
+    w: i32
+    h: i32
+    /// Memory for `wzd.win.LayerUpdate`.
+    update: u64
+    /// What changed since the last `flush`.
+    dirty: wzd.ink.Rect
+    /// Everything drawn since the last `erase`.
+    inked: wzd.ink.Rect
+}
+
+pub fn create(w: i32, h: i32) -> Layer needs { std.Unsafe, wzd.win.Api, wzd.win.Callbacks } {
+    let cross = wzd.win.Api.LoadCursorW(0, 32515)
+    // TOPMOST, TOOLWINDOW, LAYERED, NOACTIVATE
+    let proc = std.ffi.CFn.raw(wzd.win.Callbacks.def_window_proc())
+    let hwnd = wzd.win.create_window(CLASS, proc, cross, 0x08080088, 0)
+    // Keeps the shell from treating it as a full-screen app, which would hide the taskbar.
+    let _ = wzd.win.Api.SetPropW(hwnd, wzd.win.wide("NonRudeHWND"), 1)
+    let l = Layer {
+        hwnd,
+        dc: wzd.win.Api.CreateCompatibleDC(0),
+        bitmap: 0,
+        bits: 0,
+        w,
+        h,
+        update: wzd.win.alloc(std.mem.size_of<wzd.win.LayerUpdate>()),
+        dirty: wzd.ink.Rect {},
+        inked: wzd.ink.Rect {},
+    }
+    resize(mut l, w, h)
+    l
+}
+
+/// Starts again with an empty layer of this size.
+pub fn resize(mut l: Layer, w: i32, h: i32) needs { std.Unsafe, wzd.win.Api } {
+    let bits: u64 = 0
+    // A negative height puts the first row at the top.
+    let bitmap = wzd.win.Api.CreateDIBSection(l.dc, wzd.win.BitmapInfo { width: w, height: -h }, 0, mut bits, 0, 0)
+    let old = wzd.win.Api.SelectObject(l.dc, bitmap)
+    if l.bitmap != 0 { let _ = wzd.win.Api.DeleteObject(old) }
+    l.bitmap = bitmap
+    l.bits = bits
+    l.w = w
+    l.h = h
+    l.inked = wzd.ink.Rect { l: 0, t: 0, r: w, b: h }
+    erase(mut l)
+}
+
+pub fn show(l: Layer) needs { wzd.win.Api } {
+    // HWND_TOPMOST; NOSIZE, NOMOVE, NOACTIVATE, SHOWWINDOW
+    let _ = wzd.win.Api.SetWindowPos(l.hwnd, -1, 0, 0, 0, 0, 0x53)
+}
+
+pub fn hide(l: Layer) needs { wzd.win.Api } {
+    let _ = wzd.win.Api.ShowWindow(l.hwnd, 0)
+}
+
+/// Draws a stroke segment; `flush` puts it on screen.
+pub fn stroke(mut l: Layer, x0: i32, y0: i32, x1: i32, y1: i32) needs { std.Unsafe } {
+    let r = wzd.ink.bounds(x0, y0, x1, y1, l.w, l.h)
+    if r.is_empty() { return }
+    for y in r.t..r.b {
+        let span = wzd.ink.row_span(y, x0, y0, x1, y1)
+        for x in std.num.max(span.0, r.l)..std.num.min(span.1, r.r) {
+            let cover = wzd.ink.stroke_cover(x, y, x0, y0, x1, y1)
+            if cover != 0 {
+                let p = pixel(l, x, y)
+                p.write(wzd.ink.blend(p.read(), cover))
+            }
+        }
+    }
+    l.dirty = l.dirty.union(r)
+    l.inked = l.inked.union(r)
+}
+
+/// Removes all ink, at once also from the window.
+pub fn erase(mut l: Layer) needs { std.Unsafe, wzd.win.Api } {
+    let r = l.inked
+    for y in r.t..r.b {
+        for x in r.l..r.r { pixel(l, x, y).write(CLEAR) }
+    }
+    l.dirty = l.dirty.union(r)
+    l.inked = wzd.ink.Rect {}
+    flush(mut l)
+}
+
+priv fn pixel(l: Layer, x: i32, y: i32) -> std.ffi.MutPtr<u32> needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<u32>(l.bits + (y.to_u64() * l.w.to_u64() + x.to_u64()) * 4)
+}
+
+/// Sends what changed to the window.
+pub fn flush(mut l: Layer) needs { std.Unsafe, wzd.win.Api } {
+    if l.dirty.is_empty() { return }
+    let _ = wzd.win.Api.GdiFlush()
+    let at = l.update
+    std.ffi.MutPtr.from_raw<wzd.win.LayerUpdate>(at).write(wzd.win.LayerUpdate {
+        pos_ptr: at + 80,
+        size_ptr: at + 88,
+        dc_src: l.dc,
+        src_ptr: at + 96,
+        blend_ptr: at + 104,
+        dirty_ptr: at + 108,
+        extent: wzd.win.Point { x: l.w, y: l.h },
+        dirty: l.dirty,
+    })
+    let _ = wzd.win.Api.UpdateLayeredWindowIndirect(l.hwnd, at)
+    l.dirty = wzd.ink.Rect {}
+}

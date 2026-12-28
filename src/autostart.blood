@@ -1,0 +1,146 @@
+/// "Start with Windows": a scheduled task, the only autostart that gives full rights with no UAC prompt.
+/// Talks to Task Scheduler through its COM interfaces.
+namespace wzd.autostart
+
+priv const KEY: str = "Software\\WinZoomDraw"
+/// 1 once the app has set up autostart. From then on the user's choice stands.
+priv const VALUE: str = "AutostartConfigured"
+priv const HKCU: u64 = 0x80000001
+
+/// An empty `VARIANT`.
+@repr(C)
+@derive(Copy)
+pub struct Variant { kind: u64 = 0, value: u64 = 0, extra: u64 = 0 }
+
+/// COM methods, called by address. `this` is the object.
+pub extern service Com {
+    @indirect fn release(f: u64, this: u64) -> u32
+    @indirect fn connect(f: u64, this: u64, server: Variant, user: Variant, domain: Variant, password: Variant) -> i32
+    /// `ITaskService.GetFolder` and `ITaskFolder.GetTask`
+    @indirect fn get_object(f: u64, this: u64, name: u64, mut out: u64) -> i32
+    @indirect fn delete_task(f: u64, this: u64, name: u64, flags: i32) -> i32
+    @indirect fn register_task(f: u64, this: u64, name: u64, xml: u64, flags: i32, user: Variant, password: Variant, logon: i32, sddl: Variant, mut out: u64) -> i32
+    @indirect fn get_enabled(f: u64, this: u64, mut out: i16) -> i32
+    @indirect fn get_xml(f: u64, this: u64, mut out: u64) -> i32
+}
+
+/// Slots in the interfaces' method tables, from taskschd.h.
+priv const RELEASE: u64 = 2
+priv const SERVICE_GET_FOLDER: u64 = 7
+priv const SERVICE_CONNECT: u64 = 10
+priv const FOLDER_GET_TASK: u64 = 13
+priv const FOLDER_DELETE_TASK: u64 = 15
+priv const FOLDER_REGISTER_TASK: u64 = 16
+priv const TASK_GET_ENABLED: u64 = 10
+priv const TASK_GET_XML: u64 = 20
+
+priv fn method(this: u64, slot: u64) -> u64 needs { std.Unsafe } {
+    let table = std.ffi.Ptr.from_raw<u64>(this).read()
+    std.ffi.Ptr.from_raw<u64>(table).read_at(slot)
+}
+
+priv fn release(this: u64) needs { std.Unsafe, Com } {
+    let _ = Com.release(method(this, RELEASE), this)
+}
+
+/// Task Scheduler's root folder, or 0.
+priv fn open_folder() -> u64 needs { std.Unsafe, wzd.win.Api, Com } {
+    // CLSID_TaskScheduler and IID_ITaskService
+    let class: [u8; 16] = [0x9f, 0x36, 0x87, 0x0f, 0xe5, 0xa4, 0xfc, 0x4c, 0xbd, 0x3e, 0x73, 0xe6, 0x15, 0x45, 0x72, 0xdd]
+    let iface: [u8; 16] = [0xc7, 0xa4, 0xab, 0x2f, 0xa9, 0x4d, 0x13, 0x40, 0x96, 0x97, 0x20, 0xcc, 0x3f, 0xd4, 0x0f, 0x85]
+    let service: u64 = 0
+    if wzd.win.Api.CoCreateInstance(class, 0, 1, iface, mut service) < 0 { return 0 }
+    let folder: u64 = 0
+    let none = Variant {}
+    if Com.connect(method(service, SERVICE_CONNECT), service, none, none, none, none) >= 0 {
+        let root = wzd.win.Api.SysAllocString(wzd.win.wide("\\"))
+        let _ = Com.get_object(method(service, SERVICE_GET_FOLDER), service, root, mut folder)
+        wzd.win.Api.SysFreeString(root)
+    }
+    release(service)
+    folder
+}
+
+/// What the task is like now. `.None` if Task Scheduler can't be reached.
+pub fn find() -> Option<wzd.task.Found> needs { std.Unsafe, wzd.win.Api, Com } {
+    let folder = open_folder()
+    if folder == 0 { return .None }
+    let task: u64 = 0
+    let enabled: i16 = 0
+    let xml: u64 = 0
+    let name = wzd.win.Api.SysAllocString(wzd.win.wide(wzd.task.NAME))
+    let _ = Com.get_object(method(folder, FOLDER_GET_TASK), folder, name, mut task)
+    wzd.win.Api.SysFreeString(name)
+    if task != 0 {
+        let _ = Com.get_enabled(method(task, TASK_GET_ENABLED), task, mut enabled)
+        let _ = Com.get_xml(method(task, TASK_GET_XML), task, mut xml)
+    }
+    release(folder)
+    if task == 0 { return .Some(wzd.task.Found.Missing) }
+    release(task)
+    let text = take_string(xml)
+    if enabled == 0 { return .Some(wzd.task.Found.Disabled) }
+    if wzd.task.starts(text, exe_path()) { return .Some(wzd.task.Found.Current) }
+    .Some(wzd.task.Found.OtherExe)
+}
+
+/// Copies a `BSTR` and frees it.
+priv fn take_string(text: u64) -> str needs { std.Unsafe, wzd.win.Api } {
+    let units: Vec<u16> = []
+    if text != 0 {
+        let p = std.ffi.Ptr.from_raw<u16>(text)
+        for i in 0..wzd.win.Api.SysStringLen(text).to_u64() { units.push(p.read_at(i)) }
+        wzd.win.Api.SysFreeString(text)
+    }
+    std.utf16.utf16_to_utf8_lossy(units)
+}
+
+pub fn exe_path() -> str needs { wzd.win.Api } {
+    let buf: Vec<u16> = Vec.filled(32768, 0)
+    let n = wzd.win.Api.GetModuleFileNameW(0, mut buf, 32768)
+    std.utf16.utf16_to_utf8_lossy(buf.view_of()[0..n.to_u64()])
+}
+
+/// The current user as `DOMAIN\name`.
+priv fn user_name() -> str needs { wzd.win.Api } {
+    let buf: Vec<u16> = Vec.filled(1024, 0)
+    let n: u32 = 1024
+    if wzd.win.Api.GetUserNameExW(2, mut buf, mut n) == 0 { return "" }
+    std.utf16.utf16_to_utf8_lossy(buf.view_of()[0..n.to_u64()])
+}
+
+/// Turns autostart on or off and remembers that this was decided. False if it failed.
+pub fn set(on: bool) -> bool needs { std.Unsafe, wzd.win.Api, Com } {
+    let folder = open_folder()
+    if folder == 0 { return false }
+    let name = wzd.win.Api.SysAllocString(wzd.win.wide(wzd.task.NAME))
+    let status: i32 = 0
+    if on {
+        let xml = wzd.win.Api.SysAllocString(wzd.win.wide(wzd.task.definition(user_name(), exe_path())))
+        let none = Variant {}
+        let task: u64 = 0
+        // TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN
+        status = Com.register_task(method(folder, FOLDER_REGISTER_TASK), folder, name, xml, 6, none, none, 3, none, mut task)
+        wzd.win.Api.SysFreeString(xml)
+        if task != 0 { release(task) }
+    } else {
+        status = Com.delete_task(method(folder, FOLDER_DELETE_TASK), folder, name, 0)
+    }
+    wzd.win.Api.SysFreeString(name)
+    release(folder)
+    if status < 0 { return false }
+    // REG_DWORD
+    let _ = wzd.win.Api.RegSetKeyValueW(HKCU, wzd.win.wide(KEY), wzd.win.wide(VALUE), 4, wzd.win.u32_cell { value: 1 }, 4)
+    true
+}
+
+/// Run once at startup: sets autostart up the first time, and repairs a stale path.
+pub fn prepare() needs { std.Unsafe, wzd.win.Api, Com } {
+    let let_be: u32 = 0
+    let size: u32 = 4
+    // RRF_RT_REG_DWORD
+    let _ = wzd.win.Api.RegGetValueW(HKCU, wzd.win.wide(KEY), wzd.win.wide(VALUE), 0x10, 0, mut let_be, mut size)
+    if find() is .Some(found) {
+        if wzd.task.should_write(let_be == 0, found) { let _ = set(true) }
+    }
+}

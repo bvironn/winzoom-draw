@@ -1,0 +1,150 @@
+/// What to do with each keyboard and mouse event. Pure: no Win32 calls.
+///
+/// The hook thread feeds every event through [[step]] and obeys the answer.
+namespace wzd.input
+
+pub const VK_LWIN: u32 = 0x5B
+pub const VK_RWIN: u32 = 0x5C
+
+/// Which mouse button; each value is its bit in `State.swallowed`.
+pub const LEFT: u32 = 1
+pub const RIGHT: u32 = 2
+pub const MIDDLE: u32 = 4
+pub const X1: u32 = 8
+pub const X2: u32 = 16
+
+@derive(Copy, Eq, Show)
+pub struct State {
+    /// Win keys that are down: bit 0 left, bit 1 right.
+    held: u32 = 0
+    /// Buttons whose press was kept from the system, so their release must be too.
+    swallowed: u32 = 0
+    drawing: bool = false
+    /// The wheel or a button was used since Win went down, so Start must not open.
+    used: bool = false
+    /// The wheel was used since Win went down, so the view may have to follow the pointer.
+    wheeled: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Key { vk: u32, down: bool }
+    Button { which: u32, down: bool }
+    Wheel { delta: i32 }
+    HWheel
+    Move
+}
+
+/// What the UI thread is told.
+@derive(Copy, Eq, Show)
+pub enum Signal {
+    None
+    Activate
+    Release
+    Wheel { delta: i32 }
+    InkBegin
+    InkMove
+    InkEnd
+    Follow
+}
+
+@derive(Copy, Eq, Show)
+pub struct Decision {
+    swallow: bool = false
+    signal: Signal = Signal.None
+    /// Send a harmless key now, so the shell sees Win as part of a combination, not a tap.
+    mask_start: bool = false
+}
+
+pub fn step(mut s: State, e: Event) -> Decision {
+    match e {
+        .Key { vk, down } => step_key(mut s, vk, down),
+        .Button { which, down } => step_button(mut s, which, down),
+        .Wheel { delta } => {
+            if s.held == 0 { return Decision {} }
+            let first = !s.used
+            s.used = true
+            s.wheeled = true
+            Decision { swallow: true, signal: Signal.Wheel(delta), mask_start: first }
+        }
+        .HWheel => {
+            if s.held == 0 { return Decision {} }
+            let first = !s.used
+            s.used = true
+            Decision { swallow: true, mask_start: first }
+        }
+        .Move => {
+            // Moves always reach the system: the pointer has to keep moving.
+            if s.drawing { return Decision { signal: Signal.InkMove } }
+            if s.held != 0 && s.wheeled { return Decision { signal: Signal.Follow } }
+            Decision {}
+        }
+    }
+}
+
+/// Win keys are never swallowed: shortcuts and Start depend on them.
+priv fn step_key(mut s: State, vk: u32, down: bool) -> Decision {
+    let bit: u32 = 0
+    if vk == VK_LWIN { bit = 1 }
+    if vk == VK_RWIN { bit = 2 }
+    if bit == 0 { return Decision {} }
+    let before = s.held
+    if down {
+        s.held = s.held | bit
+        if before != 0 { return Decision {} }
+        s.used = false
+        s.wheeled = false
+        s.drawing = false
+        return Decision { signal: Signal.Activate }
+    }
+    s.held = s.held & ~bit
+    if before == 0 { return Decision {} }
+    // Mask again: a held key repeats its press, and each repeat makes the shell forget the last mask.
+    let mask_start = s.used
+    if s.held != 0 { return Decision { mask_start } }
+    release(mut s)
+    Decision { signal: Signal.Release, mask_start }
+}
+
+priv fn step_button(mut s: State, which: u32, down: bool) -> Decision {
+    if down {
+        if s.held == 0 {
+            s.swallowed = s.swallowed & ~which
+            return Decision {}
+        }
+        let first = !s.used
+        s.used = true
+        s.swallowed = s.swallowed | which
+        if which != LEFT { return Decision { swallow: true, mask_start: first } }
+        s.drawing = true
+        return Decision { swallow: true, signal: Signal.InkBegin, mask_start: first }
+    }
+    // A press the system saw (made before Win went down) keeps its release.
+    if (s.swallowed & which) == 0 { return Decision {} }
+    s.swallowed = s.swallowed & ~which
+    if which == LEFT && s.drawing {
+        s.drawing = false
+        return Decision { swallow: true, signal: Signal.InkEnd }
+    }
+    Decision { swallow: true }
+}
+
+/// Forgets the hold. Swallowed presses stay on record until their buttons go up.
+pub fn release(mut s: State) {
+    s.held = 0
+    s.drawing = false
+    s.used = false
+    s.wheeled = false
+}
+
+/// Whether mouse events still matter. When not, the mouse hook can go.
+pub fn needs_mouse(s: State) -> bool { s.held != 0 || s.swallowed != 0 }
+
+/// Two signed coordinates in one message parameter.
+pub fn pack(x: i32, y: i32) -> i64 {
+    ((x.to_u32().to_u64() << 32) | y.to_u32().to_u64()).to_i64()
+}
+
+pub fn unpack_x(p: i64) -> i32 { (p.to_u64() >> 32).to_u32().to_i32() }
+
+pub fn unpack_y(p: i64) -> i32 { p.to_u64().to_u32().to_i32() }

@@ -1,0 +1,40 @@
+namespace wzd
+
+/// The std declarations of these two take pointers, and one program can't hold two versions.
+priv extern service Kernel {
+    fn create_thread(security: Option<std.ffi.Ptr<()>>, stack: u64, start: Option<std.ffi.Ptr<()>>, param: Option<std.ffi.Ptr<()>>, flags: u32, id: Option<std.ffi.Ptr<()>>) -> u64 = "CreateThread"
+    fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    fn last_error() -> u32 = "GetLastError"
+}
+
+pub fn main() -> u8 {
+    let disabled = provide { std.sys.Host } { std.os.args().contains("--disabled") }
+    provide { std.Unsafe, wzd.win.Api, wzd.win.Callbacks, Kernel } {
+        let _ = wzd.win.Api.CreateMutexW(0, 0, wzd.win.wide("Local\\WinZoomDraw.SingleInstance"))
+        // ERROR_ALREADY_EXISTS: another instance runs. The mutex lasts until this process ends.
+        if Kernel.last_error() == 183 { return 0 }
+        let _ = wzd.win.Api.CoInitializeEx(0, 2)
+        if wzd.win.Api.MagInitialize() == 0 { return stop("The Windows Magnification API is not available.") }
+        let hwnd = wzd.app.create(!disabled)
+        if hwnd == 0 { return stop("The main window could not be created.") }
+        let start = std.ffi.Ptr.from_raw<()>(std.ffi.CFn.raw(wzd.win.Callbacks.hook_thread()))
+        let param = std.ffi.Ptr.from_raw<()>(hwnd)
+        let thread = Kernel.create_thread(.None, 0, .Some(start), .Some(param), 0, .None)
+        if thread == 0 { return stop("The input thread could not be started.") }
+        let _ = wzd.win.Api.PostMessageW(hwnd, wzd.app.PREPARE, 0, 0)
+        let m = wzd.win.Msg {}
+        while wzd.win.Api.GetMessageW(mut m, 0, 0, 0) > 0 {
+            let _ = wzd.win.Api.TranslateMessage(m)
+            let _ = wzd.win.Api.DispatchMessageW(m)
+        }
+        // Give the hook thread time to remove its hooks.
+        let _ = Kernel.wait(thread, 1000)
+        let _ = wzd.win.Api.MagUninitialize()
+        0
+    }
+}
+
+priv fn stop(why: str) -> u8 needs { wzd.win.Api } {
+    let _ = wzd.win.Api.MessageBoxW(0, wzd.win.wide(why), wzd.win.wide("WinZoomDraw"), 0x10)
+    1
+}

@@ -1,0 +1,233 @@
+/// The input hooks, on a thread of their own so that nothing the UI does can delay the pointer.
+///
+/// Hook callbacks get no context argument and Blood has no globals. The thread's state therefore
+/// hangs off its message-only window, which a callback finds by class name.
+namespace wzd.hooks
+
+pub const CLASS: str = "WinZoomDraw.Hooks"
+
+/// Messages to the hook window.
+pub const ENABLE: u32 = 0x8001
+pub const FORGET: u32 = 0x8002
+priv const TRIM: u32 = 0x8003
+pub const STOP: u32 = 0x8004
+
+/// Messages to the main window, one per `wzd.input.Signal`.
+pub const FIRST: u32 = 0x8010
+pub const ACTIVATE: u32 = 0x8010
+pub const RELEASE: u32 = 0x8011
+pub const WHEEL: u32 = 0x8012
+pub const INK_BEGIN: u32 = 0x8013
+pub const INK_MOVE: u32 = 0x8014
+pub const INK_END: u32 = 0x8015
+pub const FOLLOW: u32 = 0x8016
+pub const LAST: u32 = 0x8016
+/// The hook window exists; `wparam` is its handle.
+pub const READY: u32 = 0x8020
+
+/// How often the keyboard hook is renewed: Windows drops a hook without telling if it ever answers late.
+priv const RENEW_MS: u32 = 30000
+
+/// An unassigned key, sent so the shell doesn't take the hold for a tap on Win.
+priv const VK_MASK: u16 = 0xE8
+
+@repr(C)
+@derive(Copy)
+priv struct Hooks {
+    ui: u64
+    keys: u64
+    mouse: u64
+    input: wzd.input.State
+}
+
+priv fn state(hwnd: u64) -> std.ffi.MutPtr<Hooks> needs { std.Unsafe, wzd.win.Api } {
+    std.ffi.MutPtr.from_raw<Hooks>(wzd.win.Api.GetWindowLongPtrW(hwnd, -21))
+}
+
+priv fn window() -> u64 needs { wzd.win.Api } {
+    // "WinZoomDraw.Hooks" as a constant, so that a callback allocates nothing.
+    let class: [u16; 18] = [87, 105, 110, 90, 111, 111, 109, 68, 114, 97, 119, 46, 72, 111, 111, 107, 115, 0]
+    let message_only: i64 = -3
+    let me = wzd.win.Api.GetCurrentThreadId()
+    let hwnd: u64 = 0
+    while true {
+        hwnd = wzd.win.Api.FindWindowExW(message_only.to_u64(), hwnd, class, 0)
+        // Another program could use the same name: only trust a window of this thread.
+        if hwnd == 0 || wzd.win.Api.GetWindowThreadProcessId(hwnd, 0) == me { return hwnd }
+    }
+    0
+}
+
+/// `ui` is the main window. Runs until `STOP`.
+@c_fn("wzd_hook_thread")
+pub fn thread(ui: u64) -> u32 {
+    provide { std.Unsafe, wzd.win.Api, wzd.win.Callbacks } {
+        let current: i64 = -2
+        // THREAD_PRIORITY_TIME_CRITICAL: it does next to nothing, but the pointer waits for it.
+        let _ = wzd.win.Api.SetThreadPriority(current.to_u64(), 15)
+        let hwnd = wzd.win.create_window(CLASS, std.ffi.CFn.raw(wzd.win.Callbacks.hook_window_proc()), 0, 0, -3)
+        let memory = wzd.win.alloc(std.mem.size_of<Hooks>())
+        let p = std.ffi.MutPtr.from_raw<Hooks>(memory)
+        p.write(Hooks { ui, keys: 0, mouse: 0, input: wzd.input.State {} })
+        let _ = wzd.win.Api.SetWindowLongPtrW(hwnd, -21, memory)
+        let _ = wzd.win.Api.SetTimer(hwnd, 1, RENEW_MS, 0)
+        let _ = wzd.win.Api.PostMessageW(ui, READY, hwnd, 0)
+        let m = wzd.win.Msg {}
+        while wzd.win.Api.GetMessageW(mut m, 0, 0, 0) > 0 {
+            let _ = wzd.win.Api.DispatchMessageW(m)
+        }
+        set_keys(p, false)
+        set_mouse(p, false)
+        0
+    }
+}
+
+@c_fn("wzd_hook_window_proc")
+pub fn window_proc(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 {
+    provide { std.Unsafe, wzd.win.Api, wzd.win.Callbacks } {
+        if message == ENABLE {
+            let p = state(hwnd)
+            forget(p)
+            set_keys(p, wparam != 0)
+            if wparam == 0 { set_mouse(p, false) }
+            return 0
+        }
+        if message == FORGET {
+            forget(state(hwnd))
+            return 0
+        }
+        if message == TRIM {
+            let p = state(hwnd)
+            if !wzd.input.needs_mouse(p.read().input) { set_mouse(p, false) }
+            return 0
+        }
+        if message == STOP {
+            wzd.win.Api.PostQuitMessage(0)
+            return 0
+        }
+        if message == wzd.win.WM_TIMER {
+            let p = state(hwnd)
+            if p.read().keys != 0 { set_keys(p, true) }
+            return 0
+        }
+        wzd.win.Api.DefWindowProcW(hwnd, message, wparam, lparam)
+    }
+}
+
+/// Drops the hold, for when Win's release was missed or must not count.
+priv fn forget(p: std.ffi.MutPtr<Hooks>) needs { std.Unsafe, wzd.win.Api, wzd.win.Callbacks } {
+    let h = p.read()
+    wzd.input.release(mut h.input)
+    p.write(h)
+    if !wzd.input.needs_mouse(h.input) { set_mouse(p, false) }
+}
+
+/// Installs the keyboard hook anew, or removes it.
+priv fn set_keys(p: std.ffi.MutPtr<Hooks>, on: bool) needs { std.Unsafe, wzd.win.Api, wzd.win.Callbacks } {
+    let h = p.read()
+    let old = h.keys
+    h.keys = 0
+    if on {
+        let proc = std.ffi.CFn.raw(wzd.win.Callbacks.key_hook())
+        h.keys = wzd.win.Api.SetWindowsHookExW(13, proc, wzd.win.Api.GetModuleHandleW(0), 0)
+    }
+    if old != 0 { let _ = wzd.win.Api.UnhookWindowsHookEx(old) }
+    p.write(h)
+}
+
+/// Installs or removes the mouse hook, which only exists while Win is held.
+priv fn set_mouse(p: std.ffi.MutPtr<Hooks>, on: bool) needs { std.Unsafe, wzd.win.Api, wzd.win.Callbacks } {
+    let h = p.read()
+    if on == (h.mouse != 0) { return }
+    if on {
+        let proc = std.ffi.CFn.raw(wzd.win.Callbacks.mouse_hook())
+        h.mouse = wzd.win.Api.SetWindowsHookExW(14, proc, wzd.win.Api.GetModuleHandleW(0), 0)
+    } else {
+        let _ = wzd.win.Api.UnhookWindowsHookEx(h.mouse)
+        h.mouse = 0
+    }
+    p.write(h)
+}
+
+@c_fn("wzd_key_hook")
+pub fn key_hook(code: i32, wparam: u64, lparam: i64) -> i64 {
+    provide { std.Unsafe, wzd.win.Api, wzd.win.Callbacks } {
+        if code == 0 {
+            let key = std.ffi.Ptr.from_raw<wzd.win.KeyInfo>(lparam.to_u64()).read()
+            if key.vk == wzd.input.VK_LWIN || key.vk == wzd.input.VK_RWIN {
+                // Bit 7 of the flags: the key is going up.
+                let _ = handle(wzd.input.Event.Key { vk: key.vk, down: (key.flags & 128) == 0 }, 0, 0)
+            }
+        }
+        wzd.win.Api.CallNextHookEx(0, code, wparam, lparam)
+    }
+}
+
+@c_fn("wzd_mouse_hook")
+pub fn mouse_hook(code: i32, wparam: u64, lparam: i64) -> i64 {
+    provide { std.Unsafe, wzd.win.Api, wzd.win.Callbacks } {
+        if code == 0 {
+            let m = std.ffi.Ptr.from_raw<wzd.win.MouseInfo>(lparam.to_u64()).read()
+            if mouse_event(wparam.to_u32(), (m.data >> 16).to_u16()) is .Some(e) {
+                if handle(e, m.x, m.y) { return 1 }
+            }
+        }
+        wzd.win.Api.CallNextHookEx(0, code, wparam, lparam)
+    }
+}
+
+/// `data` is the wheel's movement, or which extra button it is.
+pub fn mouse_event(message: u32, data: u16) -> Option<wzd.input.Event> {
+    let x = if data == 1 { wzd.input.X1 } else { wzd.input.X2 }
+    match message {
+        0x200 => .Some(wzd.input.Event.Move),
+        0x201 => .Some(wzd.input.Event.Button { which: wzd.input.LEFT, down: true }),
+        0x202 => .Some(wzd.input.Event.Button { which: wzd.input.LEFT, down: false }),
+        0x204 => .Some(wzd.input.Event.Button { which: wzd.input.RIGHT, down: true }),
+        0x205 => .Some(wzd.input.Event.Button { which: wzd.input.RIGHT, down: false }),
+        0x207 => .Some(wzd.input.Event.Button { which: wzd.input.MIDDLE, down: true }),
+        0x208 => .Some(wzd.input.Event.Button { which: wzd.input.MIDDLE, down: false }),
+        0x20A => .Some(wzd.input.Event.Wheel(data.to_i16().to_i32())),
+        0x20B => .Some(wzd.input.Event.Button { which: x, down: true }),
+        0x20C => .Some(wzd.input.Event.Button { which: x, down: false }),
+        0x20E => .Some(wzd.input.Event.HWheel),
+        _ => .None,
+    }
+}
+
+/// Runs an event through the logic and does what it says. True if the event must go no further.
+priv fn handle(e: wzd.input.Event, x: i32, y: i32) -> bool needs { std.Unsafe, wzd.win.Api, wzd.win.Callbacks } {
+    let hwnd = window()
+    if hwnd == 0 { return false }
+    let p = state(hwnd)
+    let h = p.read()
+    let d = wzd.input.step(mut h.input, e)
+    p.write(h)
+    let at = wzd.input.pack(x, y)
+    match d.signal {
+        .None => (),
+        .Activate => {
+            set_mouse(p, true)
+            tell(h.ui, ACTIVATE, 0, 0)
+        }
+        .Release => tell(h.ui, RELEASE, 0, 0),
+        .Wheel { delta } => tell(h.ui, WHEEL, delta.to_u32().to_u64(), at),
+        .InkBegin => tell(h.ui, INK_BEGIN, 0, at),
+        .InkMove => tell(h.ui, INK_MOVE, 0, at),
+        .InkEnd => tell(h.ui, INK_END, 0, at),
+        .Follow => tell(h.ui, FOLLOW, 0, at),
+    }
+    if d.mask_start {
+        let keys: [wzd.win.KeyInput; 2] = [
+            wzd.win.KeyInput { vk: VK_MASK },
+            wzd.win.KeyInput { vk: VK_MASK, flags: 2 },
+        ]
+        let _ = wzd.win.Api.SendInput(2, keys, 40)
+    }
+    if h.mouse != 0 && !wzd.input.needs_mouse(h.input) { tell(hwnd, TRIM, 0, 0) }
+    d.swallow
+}
+
+priv fn tell(hwnd: u64, message: u32, wparam: u64, lparam: i64) needs { wzd.win.Api } {
+    let _ = wzd.win.Api.PostMessageW(hwnd, message, wparam, lparam)
+}

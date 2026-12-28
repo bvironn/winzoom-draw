@@ -1,0 +1,9 @@
+{
+  "brand": "WinZoomDraw",
+  "pieces": {
+    "favicon": { "skip": "no web surface" },
+    "favicon-ico": { "skip": "no web surface" },
+    "apple-touch": { "skip": "no web surface" },
+    "build": "assets/_build/build.ts"
+  }
+}

@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WinZoomDraw social card</title>
+<link rel="stylesheet" href="theme.css">
+<script>document.documentElement.dataset.theme = "dark"</script>
+<style>
+  body { width: 1280px; height: 640px; }
+  .art { right: 0; top: 0; width: 700px; height: 640px; }
+  .copy { position: absolute; left: 64px; top: 60px; bottom: 60px; display: flex; flex-direction: column; }
+  .brand { display: flex; align-items: center; gap: 20px; font-size: 34px; letter-spacing: 0.08em; text-transform: none; }
+  .symbol { width: 56px; height: 56px; }
+  h1 { margin-top: 64px; font-size: 78px; white-space: nowrap; }
+  .foot { margin-top: auto; font-size: 34px; font-weight: 600; line-height: 1.25; }
+</style>
+<body>
+  <img class="art" src="../art/loupe-social.png" alt="">
+  <div class="copy">
+    <p class="brand label"><svg class="symbol" viewBox="0 0 16 16"><use href="#z"/></svg>WinZoomDraw</p>
+    <h1 class="display">Zoom in.<br>Draw on it.<br>Let go.</h1>
+    <p class="foot">Hold the Win key.<br>Windows 11, written in Blood.</p>
+  </div>
+  <svg width="0" height="0"><path id="z" d="SYMBOL"/></svg>
+</body>

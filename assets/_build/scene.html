@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Demo sheet: what the demo zooms into</title>
+<link rel="stylesheet" href="theme.css">
+<script>document.documentElement.dataset.theme = "light"</script>
+<style>
+  body { width: 1920px; height: 1080px; padding: 110px 130px; }
+  h1 { font-size: 92px; }
+  p { margin-top: 36px; width: 620px; font-size: 30px; color: var(--quiet); }
+  table { position: absolute; left: 1010px; top: 330px; width: 640px; border-collapse: collapse; font-size: 22px; font-variant-numeric: tabular-nums; }
+  th { font-size: 17px; text-align: left; color: var(--voice); letter-spacing: 0.1em; text-transform: uppercase; }
+  th, td { padding: 9px 0; border-bottom: 1px solid var(--quiet); }
+  th + th, td + td { text-align: right; }
+</style>
+<body>
+  <h1 class="display">Eight notches<br>to 4x</h1>
+  <p>Each notch of the wheel multiplies the zoom by 1.2. The last one stops at 4x.</p>
+  <table>
+    <tr><th>Notches</th><th>Zoom</th><th>Pixels across</th></tr>
+    <tr><td>0</td><td>1.00x</td><td>1920</td></tr>
+    <tr><td>1</td><td>1.20x</td><td>1600</td></tr>
+    <tr><td>2</td><td>1.44x</td><td>1333</td></tr>
+    <tr><td>3</td><td>1.73x</td><td>1111</td></tr>
+    <tr><td>4</td><td>2.07x</td><td>926</td></tr>
+    <tr><td>5</td><td>2.49x</td><td>772</td></tr>
+    <tr><td>6</td><td>2.99x</td><td>643</td></tr>
+    <tr><td>7</td><td>3.58x</td><td>536</td></tr>
+    <tr><td>8</td><td>4.00x</td><td>480</td></tr>
+  </table>
+</body>

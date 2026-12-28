@@ -1,0 +1,85 @@
+/// Which part of the desktop the zoomed screen shows. Pure: no Win32 calls.
+///
+/// Desktop point `d` appears on screen at `(d - offset) * zoom`.
+namespace wzd.view
+
+pub const MAX_ZOOM: f64 = 4.0
+pub const STEP: f64 = 1.2
+/// The wheel units in one notch.
+pub const NOTCH: f64 = 120.0
+
+@repr(C)
+@derive(Copy, Show)
+pub struct View {
+    zoom: f64
+    x: f64
+    y: f64
+    w: f64
+    h: f64
+}
+
+/// The view in the form `MagSetFullscreenTransform` takes it.
+@derive(Copy, Eq, Show)
+pub struct Transform {
+    zoom: f32
+    x: i32
+    y: i32
+}
+
+pub fn View.new(w: i32, h: i32) -> View {
+    View { zoom: 1.0, x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }
+}
+
+/// Zooms by a wheel movement. The desktop point under the pointer stays where it is on screen.
+pub fn wheel(v: View, px: i32, py: i32, delta: i32) -> View {
+    let zoom = v.zoom * std.f64.pow(STEP, delta.to_f64() / NOTCH)
+    // Rounding must not leave the screen a hair above 1x after zooming back out.
+    if zoom < 1.001 { zoom = 1.0 }
+    if zoom > MAX_ZOOM { zoom = MAX_ZOOM }
+    let keep = v.zoom / zoom
+    let x = px.to_f64()
+    let y = py.to_f64()
+    View {
+        zoom,
+        x: clamp(x - (x - v.x) * keep, v.w - v.w / zoom),
+        y: clamp(y - (y - v.y) * keep, v.h - v.h / zoom),
+        ..v
+    }
+}
+
+/// Moves the view just enough to keep the pointer on screen.
+pub fn follow(v: View, px: i32, py: i32) -> View {
+    View {
+        x: follow_axis(v.x, px.to_f64(), v.w, v.w / v.zoom),
+        y: follow_axis(v.y, py.to_f64(), v.h, v.h / v.zoom),
+        ..v
+    }
+}
+
+priv fn follow_axis(offset: f64, p: f64, full: f64, shown: f64) -> f64 {
+    let o = offset
+    if p < o { o = p }
+    if p + 1.0 > o + shown { o = p + 1.0 - shown }
+    clamp(o, full - shown)
+}
+
+priv fn clamp(value: f64, hi: f64) -> f64 {
+    if value > hi { return hi }
+    if value < 0.0 { return 0.0 }
+    value
+}
+
+pub fn transform(v: View) -> Transform {
+    Transform {
+        zoom: v.zoom.to_f32(),
+        x: whole(v.x, v.w - v.w / v.zoom),
+        y: whole(v.y, v.h - v.h / v.zoom),
+    }
+}
+
+/// The nearest whole offset that does not show anything past the desktop's edge.
+priv fn whole(value: f64, hi: f64) -> i32 {
+    let n = std.f64.round(value)
+    let top = std.f64.floor(hi + 0.000001)
+    if n > top { top.to_i32() } else { n.to_i32() }
+}
