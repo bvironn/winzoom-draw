@@ -141,6 +141,23 @@ try {
     Check 'a Win shortcut still works' (Until { [Desktop]::Hotkeys -eq 1 })
     Check 'and does not open Start' (!(Until { [Desktop]::StartIsOpen() } 500))
 
+    # Shift before Win, and after it.
+    foreach ($shiftFirst in $true, $false) {
+        if ($shiftFirst) { [Desktop]::Key(0x10, $true); [Desktop]::Win($true) } else { Hold; [Desktop]::Key(0x10, $true) }
+        Start-Sleep -Milliseconds 100
+        $hidden = ![Desktop]::LayerVisible()
+        [Desktop]::ResetCounts()
+        [Desktop]::Wheel(120)
+        $reached = Until { [Desktop]::Wheels -eq 1 }
+        [Desktop]::Hotkey(); [Desktop]::Key(0x10, $false); LetGo
+        Check "a shortcut with Shift $(if ($shiftFirst) { 'before' } else { 'after' }) Win hides the layer and frees the wheel" ($hidden -and $reached -and (AtRest))
+    }
+    [void][Desktop]::Move(900, 500); Hold; [Desktop]::Wheel(240)
+    [void](Until { ZoomIs 1.44 })
+    [Desktop]::Key(0x10, $true); [Desktop]::Key(0x10, $false)
+    Check 'a key does not end the zoom' (!(Until { AtRest } 200))
+    LetGo
+
     # --- Pointer speed ---
     $idle = [Desktop]::MoveCost(500)
     Hold; [Desktop]::Wheel(120); [Desktop]::Button('Left', $true)

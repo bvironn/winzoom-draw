@@ -29,11 +29,41 @@ test "key repeat does not activate twice" {
     assert step(mut s, win(true)) == Decision {}
 }
 
-test "a shortcut passes through" {
+priv fn key(vk: u32, down: bool) -> Event { Event.Key { vk, down } }
+
+test "a shortcut passes through and ends zooming and drawing until Win goes up" {
     let s = State {}
     let _ = step(mut s, win(true))
-    assert step(mut s, Event.Key { vk: 0x45, down: true }) == Decision {}
-    assert step(mut s, Event.Key { vk: 0x45, down: false }) == Decision {}
+    assert step(mut s, key(0x10, true)) == Decision { signal: Signal.Shortcut }
+    assert !needs_mouse(s)
+    let events: Vec<Event> = [
+        key(0x53, true), key(0x53, false), win(true), Event.Wheel(120), Event.HWheel, Event.Move,
+        button(LEFT, true), button(LEFT, false), key(0x10, false),
+    ]
+    for e in events { assert step(mut s, e) == Decision {} }
+    assert step(mut s, win(false)) == Decision { signal: Signal.Release }
+    assert s == State {}
+    // The next hold zooms again.
+    let _ = step(mut s, win(true))
+    assert step(mut s, Event.Wheel(120)).signal == Signal.Wheel(120)
+}
+
+test "a key does not end a hold that has zoomed or drawn" {
+    for first in [Event.Wheel(120), button(LEFT, true)] {
+        let s = State {}
+        let _ = step(mut s, win(true))
+        let _ = step(mut s, first)
+        assert step(mut s, key(0x10, true)) == Decision {}
+        assert step(mut s, Event.Wheel(120)).swallow
+    }
+}
+
+test "the masking key and keys going up are no shortcut" {
+    let s = State {}
+    let _ = step(mut s, win(true))
+    assert step(mut s, key(VK_MASK, true)) == Decision {}
+    assert step(mut s, key(0x45, false)) == Decision {}
+    assert step(mut s, Event.Wheel(120)).swallow
 }
 
 test "with both Win keys down, only the last release ends the hold" {

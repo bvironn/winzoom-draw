@@ -53,6 +53,8 @@ The first start asks for administrator rights and turns on **Start with Windows*
 | Win + left drag | Draw |
 | Release Win | Go back to 1x and erase everything |
 
+Pressing another key with Win, as in Win+Shift+S, turns the layer off until you release Win, so shortcuts and screenshot tools work as usual. Once you have zoomed or drawn, other keys no longer do that.
+
 ### Turn it off
 
 Double-click the tray icon to turn the app off or on. Its right-click menu has **Enabled**, **Start with Windows** and **Exit**. While it is off, all input passes through untouched. `WinZoomDraw.exe --disabled` starts it turned off.

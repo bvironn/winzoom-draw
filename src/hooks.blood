@@ -21,15 +21,13 @@ pub const INK_BEGIN: u32 = 0x8013
 pub const INK_MOVE: u32 = 0x8014
 pub const INK_END: u32 = 0x8015
 pub const FOLLOW: u32 = 0x8016
-pub const LAST: u32 = 0x8016
+pub const SHORTCUT: u32 = 0x8017
+pub const LAST: u32 = 0x8017
 /// The hook window exists; `wparam` is its handle.
 pub const READY: u32 = 0x8020
 
 /// How often the keyboard hook is renewed: Windows drops a hook without telling if it ever answers late.
 priv const RENEW_MS: u32 = 30000
-
-/// An unassigned key, sent so the shell doesn't take the hold for a tap on Win.
-priv const VK_MASK: u16 = 0xE8
 
 @repr(C)
 @derive(Copy)
@@ -154,9 +152,15 @@ pub fn key_hook(code: i32, wparam: u64, lparam: i64) -> i64 {
     provide { std.Unsafe, wzd.win.Api, wzd.win.Callbacks } {
         if code == 0 {
             let key = std.ffi.Ptr.from_raw<wzd.win.KeyInfo>(lparam.to_u64()).read()
+            // Bit 7 of the flags: the key is going up.
+            let down = (key.flags & 128) == 0
             if key.vk == wzd.input.VK_LWIN || key.vk == wzd.input.VK_RWIN {
-                // Bit 7 of the flags: the key is going up.
-                let _ = handle(wzd.input.Event.Key { vk: key.vk, down: (key.flags & 128) == 0 }, 0, 0)
+                let _ = handle(wzd.input.Event.Key { vk: key.vk, down }, 0, 0)
+                // A shortcut can also begin with the other key.
+                let modifier = if down { wzd.win.modifier_down() } else { 0 }
+                if modifier != 0 { let _ = handle(wzd.input.Event.Key { vk: modifier, down }, 0, 0) }
+            } else if down && wzd.win.win_is_down() {
+                let _ = handle(wzd.input.Event.Key { vk: key.vk, down }, 0, 0)
             }
         }
         wzd.win.Api.CallNextHookEx(0, code, wparam, lparam)
@@ -210,6 +214,7 @@ priv fn handle(e: wzd.input.Event, x: i32, y: i32) -> bool needs { std.Unsafe, w
             set_mouse(p, true)
             tell(h.ui, ACTIVATE, 0, 0)
         }
+        .Shortcut => tell(h.ui, SHORTCUT, 0, 0),
         .Release => tell(h.ui, RELEASE, 0, 0),
         .Wheel { delta } => tell(h.ui, WHEEL, delta.to_u32().to_u64(), at),
         .InkBegin => tell(h.ui, INK_BEGIN, 0, at),
@@ -219,8 +224,8 @@ priv fn handle(e: wzd.input.Event, x: i32, y: i32) -> bool needs { std.Unsafe, w
     }
     if d.mask_start {
         let keys: [wzd.win.KeyInput; 2] = [
-            wzd.win.KeyInput { vk: VK_MASK },
-            wzd.win.KeyInput { vk: VK_MASK, flags: 2 },
+            wzd.win.KeyInput { vk: wzd.input.VK_MASK.to_u16() },
+            wzd.win.KeyInput { vk: wzd.input.VK_MASK.to_u16(), flags: 2 },
         ]
         let _ = wzd.win.Api.SendInput(2, keys, 40)
     }

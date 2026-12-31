@@ -240,6 +240,14 @@ pub fn win_is_down() -> bool needs { Api } {
     Api.GetAsyncKeyState(0x5B) < 0 || Api.GetAsyncKeyState(0x5C) < 0
 }
 
+/// Shift, Ctrl or Alt if one is down according to the system, otherwise 0.
+pub fn modifier_down() -> u32 needs { Api } {
+    for vk in 0x10i32..0x13 {
+        if Api.GetAsyncKeyState(vk) < 0 { return vk.to_u32() }
+    }
+    0
+}
+
 /// Registers a class and makes a window of it. `parent` -3 makes it message-only.
 pub fn create_window(class: str, proc: u64, cursor: u64, ex: u32, parent: i64) -> u64 needs { Api } {
     let instance = Api.GetModuleHandleW(0)

@@ -166,7 +166,7 @@ public static class Desktop
 
     static void Clean()
     {
-        foreach (int vk in new[] { 0x5B, 0x5C, 0x1B, hotkeyVk }) if (GetAsyncKeyState(vk) < 0) Key(vk, false);
+        foreach (int vk in new[] { 0x5B, 0x5C, 0x1B, 0x10, hotkeyVk }) if (GetAsyncKeyState(vk) < 0) Key(vk, false);
         if (GetAsyncKeyState(1) < 0) Button("Left", false);
         if (GetAsyncKeyState(2) < 0) Button("Right", false);
         MagSetFullscreenTransform(1, 0, 0);

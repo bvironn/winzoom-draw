@@ -5,6 +5,8 @@ namespace wzd.input
 
 pub const VK_LWIN: u32 = 0x5B
 pub const VK_RWIN: u32 = 0x5C
+/// Unassigned. Sent, here and by other programs, so the shell doesn't take the hold for a tap on Win.
+pub const VK_MASK: u32 = 0xE8
 
 /// Which mouse button; each value is its bit in `State.swallowed`.
 pub const LEFT: u32 = 1
@@ -24,6 +26,8 @@ pub struct State {
     used: bool = false
     /// The wheel was used since Win went down, so the view may have to follow the pointer.
     wheeled: bool = false
+    /// Another key made this hold a shortcut, so the mouse is the system's until Win goes up.
+    shortcut: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -40,6 +44,7 @@ pub enum Event {
 pub enum Signal {
     None
     Activate
+    Shortcut
     Release
     Wheel { delta: i32 }
     InkBegin
@@ -61,14 +66,14 @@ pub fn step(mut s: State, e: Event) -> Decision {
         .Key { vk, down } => step_key(mut s, vk, down),
         .Button { which, down } => step_button(mut s, which, down),
         .Wheel { delta } => {
-            if s.held == 0 { return Decision {} }
+            if !holding(s) { return Decision {} }
             let first = !s.used
             s.used = true
             s.wheeled = true
             Decision { swallow: true, signal: Signal.Wheel(delta), mask_start: first }
         }
         .HWheel => {
-            if s.held == 0 { return Decision {} }
+            if !holding(s) { return Decision {} }
             let first = !s.used
             s.used = true
             Decision { swallow: true, mask_start: first }
@@ -76,7 +81,7 @@ pub fn step(mut s: State, e: Event) -> Decision {
         .Move => {
             // Moves always reach the system: the pointer has to keep moving.
             if s.drawing { return Decision { signal: Signal.InkMove } }
-            if s.held != 0 && s.wheeled { return Decision { signal: Signal.Follow } }
+            if holding(s) && s.wheeled { return Decision { signal: Signal.Follow } }
             Decision {}
         }
     }
@@ -87,7 +92,12 @@ priv fn step_key(mut s: State, vk: u32, down: bool) -> Decision {
     let bit: u32 = 0
     if vk == VK_LWIN { bit = 1 }
     if vk == VK_RWIN { bit = 2 }
-    if bit == 0 { return Decision {} }
+    if bit == 0 {
+        // Once the hold has zoomed or drawn, it stays that until Win goes up.
+        if !down || vk == VK_MASK || !holding(s) || s.used { return Decision {} }
+        s.shortcut = true
+        return Decision { signal: Signal.Shortcut }
+    }
     let before = s.held
     if down {
         s.held = s.held | bit
@@ -95,6 +105,7 @@ priv fn step_key(mut s: State, vk: u32, down: bool) -> Decision {
         s.used = false
         s.wheeled = false
         s.drawing = false
+        s.shortcut = false
         return Decision { signal: Signal.Activate }
     }
     s.held = s.held & ~bit
@@ -108,7 +119,7 @@ priv fn step_key(mut s: State, vk: u32, down: bool) -> Decision {
 
 priv fn step_button(mut s: State, which: u32, down: bool) -> Decision {
     if down {
-        if s.held == 0 {
+        if !holding(s) {
             s.swallowed = s.swallowed & ~which
             return Decision {}
         }
@@ -135,10 +146,14 @@ pub fn release(mut s: State) {
     s.drawing = false
     s.used = false
     s.wheeled = false
+    s.shortcut = false
 }
 
+/// Whether Win is held to zoom and draw.
+priv fn holding(s: State) -> bool { s.held != 0 && !s.shortcut }
+
 /// Whether mouse events still matter. When not, the mouse hook can go.
-pub fn needs_mouse(s: State) -> bool { s.held != 0 || s.swallowed != 0 }
+pub fn needs_mouse(s: State) -> bool { holding(s) || s.swallowed != 0 }
 
 /// Two signed coordinates in one message parameter.
 pub fn pack(x: i32, y: i32) -> i64 {

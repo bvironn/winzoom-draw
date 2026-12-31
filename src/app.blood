@@ -160,6 +160,11 @@ priv fn signal(p: std.ffi.MutPtr<App>, message: u32, wparam: u64, lparam: i64) n
         activate(p)
         return
     }
+    if message == wzd.hooks.SHORTCUT {
+        // Screenshot tools would take the layer for a window. The timer still watches for Win.
+        wzd.layer.hide(p.read().layer)
+        return
+    }
     if message == wzd.hooks.RELEASE {
         release(p)
         return
